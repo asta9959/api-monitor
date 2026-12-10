@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>API Monitor</title>
+  <!-- Pinned CDN copies so the page works without npm or a build step. -->
+  <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.26.10/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a222c;
+      --line: #2a3544;
+      --text: #e8eef5;
+      --muted: #93a1b3;
+      --up: #22c55e;
+      --down: #ef4444;
+      --unknown: #6b7280;
+      --accent: #3b82f6;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 20px 24px 8px;
+    }
+    header h1 { margin: 0; font-size: 1.4rem; font-weight: 650; }
+    .updated { color: var(--muted); font-size: 0.9rem; }
+    main { padding: 8px 24px 32px; max-width: 1200px; margin: 0 auto; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin: 16px 0;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .card .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .card .value { font-size: 1.6rem; font-weight: 700; margin-top: 4px; }
+    .card.up .value { color: var(--up); }
+    .card.down .value { color: var(--down); }
+    .card.warn .value { color: var(--warn); }
+    section { margin-top: 24px; }
+    h2 { font-size: 1.05rem; margin: 0 0 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+    .table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+    .incident-row { background: rgba(239, 68, 68, 0.12); }
+    .open-incident { background: rgba(239, 68, 68, 0.12); }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    .badge.up { background: rgba(34, 197, 94, 0.18); color: var(--up); }
+    .badge.down { background: rgba(239, 68, 68, 0.18); color: var(--down); }
+    .badge.unknown { background: rgba(107, 114, 128, 0.25); color: #cbd5e1; }
+    button {
+      background: var(--accent);
+      color: white;
+      border: 0;
+      border-radius: 6px;
+      padding: 7px 12px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    button.danger { background: #7f1d1d; }
+    button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+    button:disabled { opacity: 0.6; cursor: default; }
+    form.add {
+      display: grid;
+      grid-template-columns: 1.2fr 2fr 0.8fr auto;
+      gap: 8px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 16px;
+    }
+    form.add input {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 8px 10px;
+      width: 100%;
+    }
+    .error { color: var(--down); font-size: 0.9rem; margin: 8px 0 0; }
+    .ok { color: var(--up); font-size: 0.9rem; margin: 8px 0 0; }
+    .details {
+      margin-top: 16px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .muted { color: var(--muted); }
+    .url { word-break: break-all; color: var(--muted); font-size: 0.85rem; }
+    canvas { width: 100% !important; max-height: 260px; }
+    @media (max-width: 800px) {
+      main { padding: 8px 12px 28px; }
+      .cards, .stats-grid, form.add { grid-template-columns: 1fr 1fr; }
+      form.add { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // Relative URLs so the page works from the same FastAPI origin.
+    async function getJson(path) {
+      const res = await fetch(path);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || res.statusText);
+      }
+      return res.json();
+    }
+
+    // API timestamps are UTC without a "Z". Without this, the browser treats them as local time.
+    function parseUtc(s) {
+      if (s == null || s === "") return new Date(NaN);
+      if (typeof s !== "string") return new Date(s);
+      const hasZone = /Z$|[+-]\d{2}:?\d{2}$/.test(s);
+      return new Date(hasZone ? s : s + "Z");
+    }
+
+    function formatWhen(value) {
+      if (!value) return "—";
+      const d = parseUtc(value);
+      if (Number.isNaN(d.getTime())) return value;
+      return d.toLocaleString();
+    }
+
+    function formatDuration(seconds) {
+      const total = Math.max(0, Math.round(Number(seconds) || 0));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      if (h) return `${h}h ${m}m ${s}s`;
+      if (m) return `${m}m ${s}s`;
+      return `${s}s`;
+    }
+
+    function Badge({ status }) {
+      const word = (status || "unknown").toLowerCase();
+      const label = word === "up" ? "UP" : word === "down" ? "DOWN" : "UNKNOWN";
+      return <span className={"badge " + (word === "up" || word === "down" ? word : "unknown")}>{label}</span>;
+    }
+
+    function LatencyChart({ checks }) {
+      const canvasRef = useRef(null);
+      const chartRef = useRef(null);
+
+      useEffect(() => {
+        if (!canvasRef.current || !window.Chart) return;
+        // /checks returns newest first; the chart should read left-to-right, oldest first.
+        const ordered = [...(checks || [])].reverse();
+        const labels = ordered.map((c) => {
+          const d = parseUtc(c.checked_at);
+          return d.toLocaleTimeString();
+        });
+        const successTimes = ordered.map((c) => (c.success && c.response_time_ms != null ? c.response_time_ms : null));
+        const failTimes = ordered.map((c) => (!c.success ? (c.response_time_ms ?? 0) : null));
+
+        if (chartRef.current) chartRef.current.destroy();
+        chartRef.current = new Chart(canvasRef.current, {
+          type: "line",
+          data: {
+            labels,
+            datasets: [
+              {
+                label: "Latency (ms)",
+                data: successTimes,
+                borderColor: "#3b82f6",
+                backgroundColor: "rgba(59,130,246,0.12)",
+                spanGaps: false,
+                tension: 0.25,
+                pointRadius: 2,
+              },
+              {
+                label: "Failed check",
+                data: failTimes,
+                borderColor: "#ef4444",
+                backgroundColor: "#ef4444",
+                showLine: false,
+                pointRadius: 4,
+              },
+            ],
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { labels: { color: "#93a1b3" } } },
+            scales: {
+              x: { ticks: { color: "#93a1b3", maxTicksLimit: 8 }, grid: { color: "#2a3544" } },
+              y: { ticks: { color: "#93a1b3" }, grid: { color: "#2a3544" }, beginAtZero: true },
+            },
+          },
+        });
+        return () => {
+          if (chartRef.current) {
+            chartRef.current.destroy();
+            chartRef.current = null;
+          }
+        };
+      }, [checks]);
+
+      return <div style={{ height: 240 }}><canvas ref={canvasRef} /></div>;
+    }
+
+    function App() {
+      const [statusRows, setStatusRows] = useState([]);
+      const [incidents, setIncidents] = useState([]);
+      const [updatedAt, setUpdatedAt] = useState(null);
+      const [loadError, setLoadError] = useState("");
+      const [form, setForm] = useState({ name: "", url: "", interval_seconds: 60 });
+      const [formMsg, setFormMsg] = useState({ type: "", text: "" });
+      const [selectedId, setSelectedId] = useState(null);
+      const [details, setDetails] = useState({ checks: [], stats: null });
+
+      async function refresh() {
+        try {
+          const [status, incidentRows] = await Promise.all([
+            getJson("/status"),
+            getJson("/incidents?status=all&limit=50"),
+          ]);
+          setStatusRows(status);
+          setIncidents(incidentRows);
+          setUpdatedAt(new Date());
+          setLoadError("");
+        } catch (err) {
+          setLoadError(err.message);
+        }
+      }
+
+      // Load once, then every 5 seconds.
+      useEffect(() => {
+        refresh();
+        const id = setInterval(refresh, 5000);
+        return () => clearInterval(id);
+      }, []);
+
+      // When a row is open, also refresh its chart and stats.
+      useEffect(() => {
+        if (!selectedId) return;
+        let cancelled = false;
+        async function loadDetails() {
+          try {
+            const [checks, stats] = await Promise.all([
+              getJson(`/apis/${selectedId}/checks?limit=50`),
+              getJson(`/apis/${selectedId}/stats`),
+            ]);
+            if (!cancelled) setDetails({ checks, stats });
+          } catch (err) {
+            if (!cancelled) setDetails({ checks: [], stats: null, error: err.message });
+          }
+        }
+        loadDetails();
+        const id = setInterval(loadDetails, 5000);
+        return () => {
+          cancelled = true;
+          clearInterval(id);
+        };
+      }, [selectedId]);
+
+      const up = statusRows.filter((r) => r.last_status === "up").length;
+      const down = statusRows.filter((r) => r.last_status === "down").length;
+      const openIncidents = incidents.filter((i) => i.status === "open").length;
+      const selected = statusRows.find((r) => r.id === selectedId);
+
+      async function addApi(event) {
+        event.preventDefault();
+        setFormMsg({ type: "", text: "" });
+        try {
+          const res = await fetch("/apis", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: form.name,
+              url: form.url,
+              interval_seconds: Number(form.interval_seconds),
+            }),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (res.status === 409) {
+            setFormMsg({ type: "error", text: "This URL is already being monitored." });
+            return;
+          }
+          if (!res.ok) {
+            const detail = typeof body.detail === "string" ? body.detail : "Could not add this API.";
+            setFormMsg({ type: "error", text: detail });
+            return;
+          }
+          setForm({ name: "", url: "", interval_seconds: 60 });
+          setFormMsg({ type: "ok", text: "API added." });
+          refresh();
+        } catch (err) {
+          setFormMsg({ type: "error", text: err.message });
+        }
+      }
+
+      async function deleteApi(api) {
+        if (!window.confirm(`Stop monitoring ${api.name}?`)) return;
+        const res = await fetch(`/apis/${api.id}`, { method: "DELETE" });
+        if (!res.ok && res.status !== 204) {
+          alert("Could not delete this API.");
+          return;
+        }
+        if (selectedId === api.id) {
+          setSelectedId(null);
+          setDetails({ checks: [], stats: null });
+        }
+        refresh();
+      }
+
+      return (
+        <div>
+          <header>
+            <h1>API Monitor</h1>
+            <div className="updated">
+              Last updated: {updatedAt ? updatedAt.toLocaleTimeString() : "loading…"}
+            </div>
+          </header>
+          <main>
+            {loadError && <p className="error">Could not load data: {loadError}</p>}
+
+            <div className="cards">
+              <div className="card"><div className="label">APIs</div><div className="value">{statusRows.length}</div></div>
+              <div className="card up"><div className="label">Up</div><div className="value">{up}</div></div>
+              <div className="card down"><div className="label">Down</div><div className="value">{down}</div></div>
+              <div className="card warn"><div className="label">Open incidents</div><div className="value">{openIncidents}</div></div>
+            </div>
+
+            <section>
+              <h2>Add an API</h2>
+              <form className="add" onSubmit={addApi}>
+                <input required placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                <input required placeholder="https://example.com/health" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} />
+                <input required type="number" min="10" max="3600" value={form.interval_seconds} onChange={(e) => setForm({ ...form, interval_seconds: e.target.value })} />
+                <button type="submit">Add</button>
+              </form>
+              {formMsg.text && <p className={formMsg.type === "ok" ? "ok" : "error"}>{formMsg.text}</p>}
+            </section>
+
+            <section>
+              <h2>Monitored APIs</h2>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>URL</th>
+                      <th>Status</th>
+                      <th>Last ms</th>
+                      <th>Uptime</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {statusRows.map((row) => (
+                      <tr key={row.id} className={row.has_open_incident ? "incident-row" : ""}>
+                        <td>
+                          {row.name}
+                          {row.has_open_incident && <div className="muted">Open incident</div>}
+                        </td>
+                        <td className="url">{row.url}</td>
+                        <td><Badge status={row.last_status} /></td>
+                        <td>{row.last_response_ms == null ? "—" : Math.round(row.last_response_ms)}</td>
+                        <td>{row.uptime_percent.toFixed(2)}%</td>
+                        <td>
+                          <button onClick={() => setSelectedId(row.id)}>Details</button>{" "}
+                          <button className="danger" onClick={() => deleteApi(row)}>Delete</button>
+                        </td>
+                      </tr>
+                    ))}
+                    {statusRows.length === 0 && (
+                      <tr><td colSpan="6" className="muted">No APIs yet. Add one above.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {selected && (
+                <div className="details">
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                    <h2 style={{ margin: 0 }}>{selected.name} details</h2>
+                    <button className="ghost" onClick={() => setSelectedId(null)}>Close</button>
+                  </div>
+                  <p className="url">{selected.url}</p>
+                  {details.stats && (
+                    <div className="stats-grid">
+                      <div className="card"><div className="label">Checks</div><div className="value">{details.stats.total_checks}</div></div>
+                      <div className="card"><div className="label">Uptime</div><div className="value">{details.stats.uptime_percent.toFixed(2)}%</div></div>
+                      <div className="card"><div className="label">Avg ms</div><div className="value">{details.stats.avg_response_ms == null ? "—" : Math.round(details.stats.avg_response_ms)}</div></div>
+                      <div className="card"><div className="label">Last status</div><div className="value"><Badge status={details.stats.last_status} /></div></div>
+                    </div>
+                  )}
+                  <LatencyChart checks={details.checks} />
+                </div>
+              )}
+            </section>
+
+            <section>
+              <h2>Incidents</h2>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>API</th>
+                      <th>Started</th>
+                      <th>Resolved</th>
+                      <th>Duration</th>
+                      <th>Failures</th>
+                      <th>Last error</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {incidents.map((row) => (
+                      <tr key={row.id} className={row.status === "open" ? "open-incident" : ""}>
+                        <td>{row.name}</td>
+                        <td>{formatWhen(row.started_at)}</td>
+                        <td>{row.resolved_at ? formatWhen(row.resolved_at) : "Ongoing"}</td>
+                        <td>{formatDuration(row.duration_seconds)}</td>
+                        <td>{row.failure_count}</td>
+                        <td className="url">{row.last_error || "—"}</td>
+                      </tr>
+                    ))}
+                    {incidents.length === 0 && (
+                      <tr><td colSpan="6" className="muted">No incidents yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </main>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
