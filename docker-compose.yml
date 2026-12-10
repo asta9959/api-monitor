@@ -18,7 +18,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: postgresql://monitor:monitor_pass@db:5432/apimonitor
+      DATABASE_URL: postgresql+psycopg2://monitor:monitor_pass@db:5432/apimonitor
     depends_on:
       db:
         condition: service_healthy
